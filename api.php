@@ -259,6 +259,6 @@ try {
     if (isset($pdo) && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
-    error_log((string) $e);
+    error_log((string) $e,4);
     jsonResponse(['success' => false, 'message' => 'Server/database error. Check Render logs and database settings.'], 500);
 }
