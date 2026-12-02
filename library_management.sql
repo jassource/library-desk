@@ -45,5 +45,4 @@ CREATE TABLE test.users (
   UNIQUE KEY username (username)
 );
 
-INSERT INTO test.users (username, password, role) VALUES ('JASMEEN', 'admin123', 'admin');
-INSERT INTO test.users (username, password, role) VALUES ('JASMEEN naaz', 'admin123', 'admin');
+
