@@ -17,20 +17,81 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 $action = $_GET['action'] ?? '';
 $method = $_SERVER['REQUEST_METHOD'];
 
+function newMemberId(): string
+{
+    return 'M' . strtoupper(bin2hex(random_bytes(4)));
+}
+
+// Creates the tables if missing. If books.id has no AUTO_INCREMENT
+// (the broken old table), it rebuilds the tables once.
+function ensureSchema(PDO $pdo): void
+{
+    $flag = sys_get_temp_dir() . '/library_schema_v1.flag';
+    if (is_file($flag)) {
+        return;
+    }
+
+    $ok = (int) $pdo->query("
+        SELECT COUNT(*) FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'books'
+          AND COLUMN_NAME = 'id' AND EXTRA LIKE '%auto_increment%'
+    ")->fetchColumn();
+
+    if ($ok === 0) {
+        foreach (['issued_books', 'members', 'books'] as $t) {
+            $pdo->exec("DROP TABLE IF EXISTS `$t`");
+        }
+    }
+
+    $pdo->exec("CREATE TABLE IF NOT EXISTS books (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        title VARCHAR(255) NOT NULL,
+        author VARCHAR(255) NOT NULL,
+        isbn VARCHAR(50) DEFAULT NULL,
+        category VARCHAR(100) DEFAULT NULL,
+        quantity INT NOT NULL DEFAULT 1,
+        available INT NOT NULL DEFAULT 1,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS members (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        member_id VARCHAR(50) NOT NULL,
+        name VARCHAR(150) NOT NULL,
+        email VARCHAR(150) DEFAULT NULL,
+        phone VARCHAR(20) DEFAULT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY member_id (member_id)
+    )");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS issued_books (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        book_id INT NOT NULL,
+        member_id INT NOT NULL,
+        issue_date DATE NOT NULL,
+        due_date DATE NOT NULL,
+        return_date DATE DEFAULT NULL,
+        status ENUM('issued','returned') DEFAULT 'issued',
+        KEY book_id (book_id),
+        KEY member_id (member_id)
+    )");
+
+    @file_put_contents($flag, '1');
+}
+
 try {
     $pdo = db();
+    ensureSchema($pdo);
 
     // Dashboard totals
     if ($method === 'GET' && $action === 'stats') {
         $stats = $pdo->query("
             SELECT
                 COUNT(*) AS total_books,
-                SUM(status = 'Issued') AS issued_books,
-                SUM(status = 'Available') AS available_books
-            FROM book
+                SUM(available <= 0) AS issued_books,
+                SUM(available > 0) AS available_books
+            FROM books
         ")->fetch();
 
-        $stats['readers'] = (int) $pdo->query("SELECT COUNT(*) FROM readers")->fetchColumn();
+        $stats['readers'] = (int) $pdo->query("SELECT COUNT(*) FROM members")->fetchColumn();
 
         foreach (['total_books', 'issued_books', 'available_books', 'readers'] as $key) {
             $stats[$key] = (int) ($stats[$key] ?? 0);
@@ -42,12 +103,20 @@ try {
     // Complete book list with current issue details
     if ($method === 'GET' && $action === 'books') {
         $stmt = $pdo->query("
-            SELECT b.book_id, b.book_name, b.author, b.genre, b.status,
-                   b.reader_name, ib.issue_date, ib.return_date
-            FROM book b
-            LEFT JOIN issued_book ib
-              ON ib.book_id = b.book_id AND ib.status = 'Issued'
-            ORDER BY b.book_id DESC
+            SELECT b.id AS book_id,
+                   b.title AS book_name,
+                   b.author,
+                   b.category AS genre,
+                   IF(b.available > 0, 'Available', 'Issued') AS status,
+                   m.name AS reader_name,
+                   ib.issue_date,
+                   ib.return_date
+            FROM books b
+            LEFT JOIN issued_books ib
+              ON ib.book_id = b.id AND ib.status = 'issued'
+            LEFT JOIN members m
+              ON m.id = ib.member_id
+            ORDER BY b.id DESC
         ");
         jsonResponse(['success' => true, 'data' => $stmt->fetchAll()]);
     }
@@ -56,21 +125,24 @@ try {
     if ($method === 'POST' && $action === 'add-book') {
         $data = requestData();
         $bookName = trim((string) ($data['book_name'] ?? ''));
-        $author = trim((string) ($data['author'] ?? 'Not specified'));
+        $author = trim((string) ($data['author'] ?? ''));
         $genre = trim((string) ($data['genre'] ?? ''));
 
+        if ($author === '') {
+            $author = 'Not specified';
+        }
         if ($bookName === '' || $genre === '') {
             jsonResponse(['success' => false, 'message' => 'Book name and genre are required.'], 422);
         }
 
         $stmt = $pdo->prepare("
-            INSERT INTO book (book_name, author, genre, status, reader_name)
-            VALUES (:book_name, :author, :genre, 'Available', NULL)
+            INSERT INTO books (title, author, category, quantity, available)
+            VALUES (:title, :author, :category, 1, 1)
         ");
         $stmt->execute([
-            ':book_name' => $bookName,
+            ':title' => $bookName,
             ':author' => $author,
-            ':genre' => $genre,
+            ':category' => $genre,
         ]);
 
         jsonResponse([
@@ -92,11 +164,12 @@ try {
         }
 
         $stmt = $pdo->prepare("
-            INSERT INTO readers (reader_name, email, phone)
-            VALUES (:reader_name, :email, :phone)
+            INSERT INTO members (member_id, name, email, phone)
+            VALUES (:member_id, :name, :email, :phone)
         ");
         $stmt->execute([
-            ':reader_name' => $readerName,
+            ':member_id' => newMemberId(),
+            ':name' => $readerName,
             ':email' => $email !== '' ? $email : null,
             ':phone' => $phone !== '' ? $phone : null,
         ]);
@@ -120,7 +193,7 @@ try {
 
         $pdo->beginTransaction();
 
-        $bookStmt = $pdo->prepare("SELECT book_id, status FROM book WHERE book_id = ? FOR UPDATE");
+        $bookStmt = $pdo->prepare("SELECT id, available FROM books WHERE id = ? FOR UPDATE");
         $bookStmt->execute([$bookId]);
         $book = $bookStmt->fetch();
 
@@ -128,29 +201,29 @@ try {
             $pdo->rollBack();
             jsonResponse(['success' => false, 'message' => 'Book not found.'], 404);
         }
-        if ($book['status'] !== 'Available') {
+        if ((int) $book['available'] <= 0) {
             $pdo->rollBack();
             jsonResponse(['success' => false, 'message' => 'This book is already issued.'], 409);
         }
 
-        $readerStmt = $pdo->prepare("SELECT reader_id FROM readers WHERE reader_name = ? LIMIT 1");
-        $readerStmt->execute([$readerName]);
-        $readerId = $readerStmt->fetchColumn();
+        $memberStmt = $pdo->prepare("SELECT id FROM members WHERE name = ? LIMIT 1");
+        $memberStmt->execute([$readerName]);
+        $memberId = $memberStmt->fetchColumn();
 
-        if (!$readerId) {
-            $insertReader = $pdo->prepare("INSERT INTO readers (reader_name) VALUES (?)");
-            $insertReader->execute([$readerName]);
-            $readerId = (int) $pdo->lastInsertId();
+        if (!$memberId) {
+            $insertMember = $pdo->prepare("INSERT INTO members (member_id, name) VALUES (?, ?)");
+            $insertMember->execute([newMemberId(), $readerName]);
+            $memberId = (int) $pdo->lastInsertId();
         }
 
         $issueStmt = $pdo->prepare("
-            INSERT INTO issued_book (book_id, reader_id, issue_date, status)
-            VALUES (?, ?, CURDATE(), 'Issued')
+            INSERT INTO issued_books (book_id, member_id, issue_date, due_date, status)
+            VALUES (?, ?, CURDATE(), DATE_ADD(CURDATE(), INTERVAL 14 DAY), 'issued')
         ");
-        $issueStmt->execute([$bookId, $readerId]);
+        $issueStmt->execute([$bookId, $memberId]);
 
-        $updateBook = $pdo->prepare("UPDATE book SET status = 'Issued', reader_name = ? WHERE book_id = ?");
-        $updateBook->execute([$readerName, $bookId]);
+        $pdo->prepare("UPDATE books SET available = available - 1 WHERE id = ?")
+            ->execute([$bookId]);
 
         $pdo->commit();
         jsonResponse(['success' => true, 'message' => 'Book issued successfully.']);
@@ -168,9 +241,9 @@ try {
         $pdo->beginTransaction();
 
         $issueStmt = $pdo->prepare("
-            SELECT issue_id FROM issued_book
-            WHERE book_id = ? AND status = 'Issued'
-            ORDER BY issue_id DESC LIMIT 1 FOR UPDATE
+            SELECT id FROM issued_books
+            WHERE book_id = ? AND status = 'issued'
+            ORDER BY id DESC LIMIT 1 FOR UPDATE
         ");
         $issueStmt->execute([$bookId]);
         $issueId = $issueStmt->fetchColumn();
@@ -180,9 +253,9 @@ try {
             jsonResponse(['success' => false, 'message' => 'No active issue record found for this book.'], 404);
         }
 
-        $pdo->prepare("UPDATE issued_book SET status = 'Returned', return_date = CURDATE() WHERE issue_id = ?")
+        $pdo->prepare("UPDATE issued_books SET status = 'returned', return_date = CURDATE() WHERE id = ?")
             ->execute([$issueId]);
-        $pdo->prepare("UPDATE book SET status = 'Available', reader_name = NULL WHERE book_id = ?")
+        $pdo->prepare("UPDATE books SET available = LEAST(quantity, available + 1) WHERE id = ?")
             ->execute([$bookId]);
 
         $pdo->commit();
@@ -196,18 +269,20 @@ try {
             jsonResponse(['success' => false, 'message' => 'Valid book_id is required.'], 422);
         }
 
-        $stmt = $pdo->prepare("SELECT status FROM book WHERE book_id = ?");
+        $stmt = $pdo->prepare("SELECT id FROM books WHERE id = ?");
         $stmt->execute([$bookId]);
-        $book = $stmt->fetch();
-
-        if (!$book) {
+        if (!$stmt->fetch()) {
             jsonResponse(['success' => false, 'message' => 'Book not found.'], 404);
         }
-        if ($book['status'] === 'Issued') {
+
+        $active = $pdo->prepare("SELECT COUNT(*) FROM issued_books WHERE book_id = ? AND status = 'issued'");
+        $active->execute([$bookId]);
+        if ((int) $active->fetchColumn() > 0) {
             jsonResponse(['success' => false, 'message' => 'Return this book before deleting it.'], 409);
         }
 
-        $pdo->prepare("DELETE FROM book WHERE book_id = ?")->execute([$bookId]);
+        $pdo->prepare("DELETE FROM issued_books WHERE book_id = ?")->execute([$bookId]);
+        $pdo->prepare("DELETE FROM books WHERE id = ?")->execute([$bookId]);
         jsonResponse(['success' => true, 'message' => 'Book deleted successfully.']);
     }
 
@@ -227,12 +302,17 @@ try {
     // All readers with the number of books they currently hold
     if ($method === 'GET' && $action === 'readers') {
         $stmt = $pdo->query("
-            SELECT r.reader_id, r.reader_name, r.email, r.phone, r.created_at,
-                   COUNT(ib.issue_id) AS books_issued
-            FROM readers r
-            LEFT JOIN issued_book ib ON ib.reader_id = r.reader_id AND ib.status = 'Issued'
-            GROUP BY r.reader_id
-            ORDER BY r.reader_id DESC
+            SELECT m.id AS reader_id,
+                   m.name AS reader_name,
+                   m.email,
+                   m.phone,
+                   m.created_at,
+                   COUNT(ib.id) AS books_issued
+            FROM members m
+            LEFT JOIN issued_books ib
+              ON ib.member_id = m.id AND ib.status = 'issued'
+            GROUP BY m.id, m.name, m.email, m.phone, m.created_at
+            ORDER BY m.id DESC
         ");
         jsonResponse(['success' => true, 'data' => $stmt->fetchAll()]);
     }
@@ -240,12 +320,17 @@ try {
     // Full issue/return history
     if ($method === 'GET' && $action === 'records') {
         $stmt = $pdo->query("
-            SELECT ib.issue_id, b.book_id, b.book_name, r.reader_name,
-                   ib.issue_date, ib.return_date, ib.status
-            FROM issued_book ib
-            JOIN book b ON b.book_id = ib.book_id
-            JOIN readers r ON r.reader_id = ib.reader_id
-            ORDER BY ib.issue_id DESC
+            SELECT ib.id AS issue_id,
+                   b.id AS book_id,
+                   b.title AS book_name,
+                   m.name AS reader_name,
+                   ib.issue_date,
+                   ib.return_date,
+                   CONCAT(UPPER(SUBSTRING(ib.status, 1, 1)), SUBSTRING(ib.status, 2)) AS status
+            FROM issued_books ib
+            JOIN books b ON b.id = ib.book_id
+            JOIN members m ON m.id = ib.member_id
+            ORDER BY ib.id DESC
         ");
         jsonResponse(['success' => true, 'data' => $stmt->fetchAll()]);
     }
@@ -259,6 +344,6 @@ try {
     if (isset($pdo) && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
-    error_log((string) $e,4);
+    error_log((string) $e, 4);
     jsonResponse(['success' => false, 'message' => 'Server/database error. Check Render logs and database settings.'], 500);
 }
