@@ -3,6 +3,10 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/config.php';
 
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+
 header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
@@ -22,11 +26,21 @@ function newMemberId(): string
     return 'M' . strtoupper(bin2hex(random_bytes(4)));
 }
 
-// Creates the tables if missing. If books.id has no AUTO_INCREMENT
-// (the broken old table), it rebuilds the tables once.
+function verifyPassword(string $inputPass, string $storedPass): bool
+{
+    if ($storedPass === '') {
+        return false;
+    }
+    $info = password_get_info($storedPass);
+    if (!empty($info['algo'])) {
+        return password_verify($inputPass, $storedPass);
+    }
+    return hash_equals($storedPass, $inputPass);
+}
+
 function ensureSchema(PDO $pdo): void
 {
-    $flag = sys_get_temp_dir() . '/library_schema_v1.flag';
+    $flag = sys_get_temp_dir() . '/library_schema_v2.flag';
     if (is_file($flag)) {
         return;
     }
@@ -73,6 +87,14 @@ function ensureSchema(PDO $pdo): void
         KEY book_id (book_id),
         KEY member_id (member_id)
     )");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS users (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        username VARCHAR(100) NOT NULL,
+        password VARCHAR(255) NOT NULL,
+        role VARCHAR(50) DEFAULT 'admin',
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY username (username)
+    )");
 
     @file_put_contents($flag, '1');
 }
@@ -81,19 +103,64 @@ try {
     $pdo = db();
     ensureSchema($pdo);
 
-    // Dashboard totals
+    // Login for both Admin and Student
+    if ($method === 'POST' && $action === 'login') {
+        $data = requestData();
+        $u = trim((string) ($data['username'] ?? ''));
+        $p = (string) ($data['password'] ?? '');
+
+        if ($u === '' || $p === '') {
+            jsonResponse(['success' => false, 'message' => 'Username and password are required.'], 422);
+        }
+
+        $stmt = $pdo->prepare("SELECT id, username, password, role FROM users WHERE username = ? LIMIT 1");
+        $stmt->execute([$u]);
+        $user = $stmt->fetch();
+
+        if ($user && verifyPassword($p, (string) $user['password'])) {
+            $role = strtolower((string) ($user['role'] ?? 'student')) === 'admin' ? 'admin' : 'student';
+            $_SESSION['user_id'] = (int) $user['id'];
+            $_SESSION['username'] = (string) $user['username'];
+            $_SESSION['role'] = $role;
+
+            jsonResponse([
+                'success' => true,
+                'message' => 'Login successful.',
+                'username' => (string) $user['username'],
+                'role' => $role,
+            ]);
+        }
+
+        $envUser = getenv('ADMIN_USER') ?: '';
+        $envPass = getenv('ADMIN_PASS') ?: '';
+        if ($envUser !== '' && $envPass !== '' && hash_equals($envUser, $u) && hash_equals($envPass, $p)) {
+            $_SESSION['username'] = $u;
+            $_SESSION['role'] = 'admin';
+            jsonResponse([
+                'success' => true,
+                'message' => 'Login successful.',
+                'username' => $u,
+                'role' => 'admin',
+            ]);
+        }
+
+        jsonResponse(['success' => false, 'message' => 'Wrong username or password.'], 401);
+    }
+
+    // Dashboard totals + available books count
     if ($method === 'GET' && $action === 'stats') {
         $stats = $pdo->query("
             SELECT
                 COUNT(*) AS total_books,
                 SUM(available <= 0) AS issued_books,
-                SUM(available > 0) AS available_books
+                SUM(available > 0) AS available_books,
+                COALESCE(SUM(GREATEST(available, 0)), 0) AS available_copies
             FROM books
         ")->fetch();
 
         $stats['readers'] = (int) $pdo->query("SELECT COUNT(*) FROM members")->fetchColumn();
 
-        foreach (['total_books', 'issued_books', 'available_books', 'readers'] as $key) {
+        foreach (['total_books', 'issued_books', 'available_books', 'available_copies', 'readers'] as $key) {
             $stats[$key] = (int) ($stats[$key] ?? 0);
         }
 
@@ -107,6 +174,8 @@ try {
                    b.title AS book_name,
                    b.author,
                    b.category AS genre,
+                   b.quantity,
+                   b.available,
                    IF(b.available > 0, 'Available', 'Issued') AS status,
                    m.name AS reader_name,
                    ib.issue_date,
@@ -284,19 +353,6 @@ try {
         $pdo->prepare("DELETE FROM issued_books WHERE book_id = ?")->execute([$bookId]);
         $pdo->prepare("DELETE FROM books WHERE id = ?")->execute([$bookId]);
         jsonResponse(['success' => true, 'message' => 'Book deleted successfully.']);
-    }
-
-    // Admin login (credentials come from environment variables)
-    if ($method === 'POST' && $action === 'login') {
-        $data = requestData();
-        $u = (string) ($data['username'] ?? '');
-        $p = (string) ($data['password'] ?? '');
-        $okUser = hash_equals(getenv('ADMIN_USER') ?: 'admin', $u);
-        $okPass = hash_equals(getenv('ADMIN_PASS') ?: 'admin123', $p);
-        if ($okUser && $okPass) {
-            jsonResponse(['success' => true, 'message' => 'Login successful.']);
-        }
-        jsonResponse(['success' => false, 'message' => 'Wrong username or password.'], 401);
     }
 
     // All readers with the number of books they currently hold
