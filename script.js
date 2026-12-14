@@ -36,6 +36,11 @@ const emptyRow = (cols, text) => `<tr class="empty-row"><td colspan="${cols}">${
 
 /* ---------- login / logout ---------- */
 function showApp(loggedIn) {
+    const role = sessionStorage.getItem('ld_role');
+    if (loggedIn && role === 'student') {
+        window.location.href = 'student.html';
+        return;
+    }
     $('#login').classList.toggle('hidden', loggedIn);
     $('#dashboard').classList.toggle('hidden', !loggedIn);
     if (loggedIn) loadAll();
@@ -45,9 +50,18 @@ $('#loginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     $('#loginError').textContent = '';
     try {
-        await api('login', { method: 'POST', body: { username: $('#loginUser').value, password: $('#loginPass').value } });
+        const res = await api('login', {
+            method: 'POST',
+            body: { username: $('#loginUser').value, password: $('#loginPass').value }
+        });
         sessionStorage.setItem('ld_auth', '1');
+        sessionStorage.setItem('ld_role', res.role || 'admin');
+        sessionStorage.setItem('ld_user', res.username || $('#loginUser').value.trim());
         $('#loginPass').value = '';
+        if (res.role === 'student') {
+            window.location.href = 'student.html';
+            return;
+        }
         showApp(true);
     } catch (err) {
         $('#loginError').textContent = err.message;
@@ -57,13 +71,16 @@ $('#loginForm').addEventListener('submit', async (e) => {
 $('#logoutBtn').addEventListener('click', (e) => {
     e.preventDefault();
     sessionStorage.removeItem('ld_auth');
+    sessionStorage.removeItem('ld_role');
+    sessionStorage.removeItem('ld_user');
     showApp(false);
 });
 
 /* ---------- loading data ---------- */
 async function loadAll() {
     const h = new Date().getHours();
-    $('#greeting').textContent = `Good ${h < 12 ? 'Morning' : h < 17 ? 'Afternoon' : 'Evening'}, Admin!`;
+    const uname = sessionStorage.getItem('ld_user') || 'Admin';
+    $('#greeting').textContent = `Good ${h < 12 ? 'Morning' : h < 17 ? 'Afternoon' : 'Evening'}, ${uname}!`;
     await run(async () => {
         const [stats, bks, rdrs, recs] = await Promise.all([api('stats'), api('books'), api('readers'), api('records')]);
         renderStats(stats.data);
