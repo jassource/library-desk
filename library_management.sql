@@ -45,4 +45,10 @@ CREATE TABLE test.users (
   UNIQUE KEY username (username)
 );
 
-
+INSERT INTO test.users (username, password, role)
+VALUES
+  ('JASMEEN', 'JAS995', 'admin'),
+  ('student1', 'STU123', 'student')
+ON DUPLICATE KEY UPDATE
+  password = VALUES(password),
+  role = VALUES(role);
