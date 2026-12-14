@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Library Desk — Student View</title>
+    <link rel="stylesheet" href="STYLE.CSS">
+    <link rel="stylesheet" href="extra.css">
+</head>
+<body>
+<section class="dashboard-page">
+    <aside class="sidebar">
+        <div class="brand">
+            <div class="brand-icon">📚</div>
+            <div><h2>Library Desk</h2><span>Student Portal</span></div>
+        </div>
+        <nav>
+            <a href="#student-books" class="active">📚 Available Books</a>
+        </nav>
+        <a href="index.html" class="logout" id="studentLogoutBtn">↪ Logout</a>
+    </aside>
+
+    <main class="main-content">
+        <header class="topbar">
+            <div>
+                <h1>Student Library View</h1>
+                <p>Check available books in the library</p>
+            </div>
+            <div class="admin">
+                <div class="admin-avatar" id="studentAvatar">S</div>
+                <div>
+                    <strong id="studentLabel">Student</strong>
+                    <small>Student</small>
+                </div>
+            </div>
+        </header>
+
+        <section class="stats">
+            <div class="stat-card">
+                <div class="stat-icon green">✓</div>
+                <div>
+                    <span>Available Books</span>
+                    <h2 id="stuAvailableBooks">0</h2>
+                </div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-icon blue">📚</div>
+                <div>
+                    <span>Total Books</span>
+                    <h2 id="stuTotalBooks">0</h2>
+                </div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-icon purple">📖</div>
+                <div>
+                    <span>Issued Books</span>
+                    <h2 id="stuIssuedBooks">0</h2>
+                </div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-icon orange">📦</div>
+                <div>
+                    <span>Available Copies</span>
+                    <h2 id="stuAvailableCopies">0</h2>
+                </div>
+            </div>
+        </section>
+
+        <section id="student-books" class="content-card">
+            <div class="section-heading">
+                <div>
+                    <h2>Library Books</h2>
+                    <p>Current availability of books in the library</p>
+                </div>
+            </div>
+            <div class="search-area">
+                <div class="search-box">🔍 <input id="stuSearch" type="text" placeholder="Search book or author..."></div>
+                <select id="stuStatusFilter">
+                    <option value="">All Status</option>
+                    <option value="Available">Available</option>
+                    <option value="Issued">Issued</option>
+                </select>
+                <div></div>
+            </div>
+            <div class="table-wrapper">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Book ID</th>
+                            <th>Book Name</th>
+                            <th>Author</th>
+                            <th>Genre</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="studentBooksBody"></tbody>
+                </table>
+            </div>
+        </section>
+
+        <footer>© 2026 Library Desk • Library Management System</footer>
+    </main>
+</section>
+
+<script src="student.js"></script>
+</body>
+</html>
